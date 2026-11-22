@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="RSIAgent: small loops optimize locally, one global loop allocates attention, and a promotion gate keeps performance monotonic.">
+  <meta name="theme-color" content="#07111f">
+  <title>RSIAgent</title>
+  <script>
+    try {
+      const savedTheme = localStorage.getItem("RSIAgent-theme");
+      document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      const savedLanguage = localStorage.getItem("RSIAgent-language");
+      document.documentElement.lang = savedLanguage || "en";
+    } catch { document.documentElement.dataset.theme = "dark"; }
+  </script>
+  <style>
+    :root {
+      --paper: #f3f7fc;
+      --paper-soft: #e6eef8;
+      --panel: rgba(255,255,255,.72);
+      --ink: #0b1626;
+      --muted: #53657c;
+      --line: rgba(17,42,76,.18);
+      --accent: #3f82ff;
+      --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+      --reverse: #f7fbff;
+    }
+    :root[data-theme="dark"] {
+      --paper: #07111f;
+      --paper-soft: #0a192b;
+      --panel: rgba(12,29,50,.72);
+      --ink: #f2f7ff;
+      --muted: #9db0ca;
+      --line: rgba(207,225,255,.16);
+    }
+    * { box-sizing: border-box; }
+    html { font-size: 17px; scroll-behavior: smooth; scroll-padding-top: 110px; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 82% 0, color-mix(in srgb, var(--accent) 20%, transparent), transparent 30rem),
+        linear-gradient(145deg, var(--paper), var(--paper-soft));
+      font-family: "Baskerville", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Songti SC", "STSong", "SimSun", serif;
+      min-height: 100vh;
+    }
+    a { color: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    .shell { width: min(1380px, calc(100% - 96px)); margin: 0 auto; }
+    .topbar { position: fixed; z-index: 100; top: 0; left: 0; width: 100%; height: 88px; border-bottom: 1px solid transparent; transition: height 300ms ease, border-color 300ms ease, background-color 300ms ease; }
+    .topbar.is-scrolled { height: 72px; border-color: var(--line); background: color-mix(in srgb, var(--paper) 90%, transparent); backdrop-filter: blur(18px); }
+    .topbar-inner { width: 100%; height: 100%; margin: 0; padding-inline: max(48px, calc((100vw - 1380px) / 2)); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px; }
+    .brand { display: flex; align-items: center; justify-self: start; gap: 12px; text-decoration: none; }
+    .brand-mark { display: grid; place-items: center; width: 35px; height: 35px; border: 1px solid var(--ink); color: var(--ink); font: 700 .82rem/1 "Consolas", monospace; }
+    .brand strong { display: block; font-family: "Constantia", "Iowan Old Style", Georgia, serif; font-size: 1.18rem; font-weight: 600; letter-spacing: -.035em; line-height: 1.2; }
+    .nav { display: flex; justify-content: center; gap: 34px; }
+    .nav a { position: relative; color: var(--ink); font-family: "Baskerville", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Songti SC", "STSong", "SimSun", serif; font-size: .82rem; font-weight: 550; letter-spacing: 0; text-decoration: none; text-transform: none; }
+    .nav a::after { position: absolute; right: 0; bottom: -7px; left: 0; height: 1px; content: ""; background: currentColor; transform: scaleX(0); transform-origin: right; transition: transform 250ms ease; }
+    .nav a:hover::after, .nav a:focus-visible::after, .nav a.is-active::after { transform: scaleX(1); transform-origin: left; }
+    .controls { display: flex; align-items: center; justify-self: end; gap: 14px; }
+    .control { padding: 0; border: 0; color: var(--ink); background: transparent; cursor: pointer; font-family: "Aptos", "Segoe UI", sans-serif; }
+    .control[data-language] { display: flex; align-items: center; gap: 6px; padding: 8px 2px; font-family: "SFMono-Regular", "Cascadia Code", "Roboto Mono", "Liberation Mono", monospace; font-size: .82rem; font-weight: 600; }
+    .control[data-language] > span:not(.language-divider) { color: var(--muted); transition: color 180ms ease; }
+    .control[data-language] > span.is-current { color: var(--ink); }
+    .language-divider { color: color-mix(in srgb, var(--ink) 34%, transparent); }
+    .control[data-theme-toggle] { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line-strong); transition: color 180ms ease, border-color 180ms ease, background 180ms ease, transform 220ms ease; }
+    .control[data-theme-toggle]:hover { color: var(--paper); border-color: var(--accent); background: var(--accent); transform: rotate(8deg); }
+    .theme-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .theme-icon-sun { display: none; }
+    :root[data-theme="dark"] .theme-icon-sun { display: block; }
+    :root[data-theme="dark"] .theme-icon-moon { display: none; }
+    .hero { position: relative; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(420px, .85fr); column-gap: clamp(36px, 5vw, 74px); row-gap: 48px; align-items: center; padding-top: calc(88px + 72px); padding-bottom: 64px; }
+    .hero-copy { min-width: 0; }
+    .stage-index { color: var(--accent); font: 650 .72rem/1.4 "Consolas", monospace; letter-spacing: .12em; }
+    h1, h2, h3 { margin: 0; }
+    .hero-title { max-width: 1180px; font-family: "Constantia", "Iowan Old Style", Georgia, serif; font-size: clamp(3.8rem, 5.2vw, 5.8rem); font-weight: 400; letter-spacing: -.045em; line-height: 1.08; }
+    .hero-title > span { display: block; }
+    html[lang="en"] .hero-title { font-size: clamp(3.2rem, 4.35vw, 4.9rem); letter-spacing: -.05em; }
+    .hero-title-accent { color: var(--accent); font-style: italic; }
+    html[lang="zh"] .hero-title { font-size: clamp(3.8rem, 5.2vw, 5.8rem); font-style: normal; letter-spacing: -.045em; line-height: 1.1; }
+    html[lang="zh"] .hero-title-accent { font-style: normal; }
+    .hero-title .is-streaming::after { display: inline-block; width: .06em; height: .82em; margin-left: .08em; background: var(--accent); content: ""; vertical-align: -.05em; animation: caret 720ms steps(1, end) infinite; }
+    @keyframes caret { 50% { opacity: 0; } }
+    .hero-subtitle { max-width: 910px; margin: 32px 0 0; color: var(--ink); font-family: "Baskerville", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Songti SC", "STSong", "SimSun", serif; font-size: clamp(1.06rem, 1.2vw, 1.24rem); line-height: 1.78; }
+    .hero-portrait { width: min(100%, 600px); justify-self: end; pointer-events: none; }
+    .hero-portrait img { display: block; width: 100%; height: auto; filter: none; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 34px; }
+    .action { display: inline-flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 22px; border: 1px solid var(--accent); text-decoration: none; font-family: "Baskerville", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Songti SC", "STSong", "SimSun", serif; font-size: .95rem; font-weight: 600; letter-spacing: .01em; }
+    .action.primary { color: var(--reverse); background: var(--accent); }
+    .action:hover { transform: translateY(-2px); }
+    .github-icon { width: 20px; height: 20px; fill: currentColor; }
+    .github-arrow { margin-left: 4px; font-size: 1rem; line-height: 1; transform: translateY(-1px); }
+    .section { padding-block: clamp(64px, 8vw, 110px); border-top: 1px solid var(--line); }
+    .section-head { margin-bottom: 38px; }
+    .section-head h2 { font: 400 clamp(2.4rem, 4vw, 4.2rem)/1 Georgia, serif; letter-spacing: -.045em; }
+    .section-head p { max-width: 680px; margin: 12px 0 0; color: var(--muted); line-height: 1.7; }
+    .stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+    .stage { min-height: 230px; padding: 25px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+    .stage:nth-child(2), .stage:nth-child(5) { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+    .stage h3 { margin-top: 28px; font: 400 1.5rem/1.15 Georgia, serif; }
+    .stage p { margin: 14px 0 0; color: var(--muted); line-height: 1.65; }
+    .principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .principles article { min-height: 210px; padding: 24px; border: 1px solid var(--line); background: var(--panel); }
+    .principles span { color: var(--accent); font: 650 .75rem/1 "Consolas", monospace; }
+    .principles h3 { margin-top: 42px; font: 400 1.45rem/1.2 Georgia, serif; }
+    .principles p { color: var(--muted); line-height: 1.65; }
+    @media (max-width: 860px) {
+      .topbar { height: 76px; }
+      .topbar-inner { padding-inline: 24px; }
+      .hero { padding-top: calc(76px + 66px); }
+      .nav { display: none; }
+      .hero-subtitle { max-width: 680px; }
+      .hero { grid-template-columns: 1fr; }
+      .hero-portrait { width: min(520px, 82vw); justify-self: start; }
+      html[lang="en"] .hero-title { font-size: clamp(2.55rem, 8.5vw, 3.8rem); }
+      html[lang="zh"] .hero-title { font-size: clamp(3.2rem, 10.2vw, 5.1rem); line-height: 1.14; }
+      .section-head { grid-template-columns: 1fr; gap: 10px; }
+      .stages, .principles { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 560px) {
+      .shell { width: min(100% - 32px, 1380px); }
+      .control { padding-inline: 9px; }
+      html[lang="en"] .hero-title { font-size: clamp(2rem, 7.8vw, 3.05rem); line-height: 1.1; }
+      html[lang="zh"] .hero-title { font-size: clamp(2.7rem, 10.8vw, 3.75rem); line-height: 1.16; }
+      .hero-subtitle { margin-top: 26px; font-size: .94rem; }
+      .stages, .principles { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; scroll-behavior: auto !important; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">JL</span>
+        <span><strong>Jialiang Li’s RSIAgent</strong></span>
+      </a>
+      <nav class="nav" aria-label="Project navigation">
+        <a href="#design" data-en="Design" data-zh="设计">Design</a>
+        <a href="#loop" data-en="Mechanism" data-zh="机制">Mechanism</a>
+      </nav>
+      <div class="controls">
+        <button class="control" type="button" data-language><span data-language-current="en">EN</span><span class="language-divider">/</span><span data-language-current="zh">中文</span></button>
+        <button class="control" type="button" data-theme-toggle aria-label="Switch to dark mode" aria-pressed="false"><svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"></path></svg><svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.3A8.5 8.5 0 0 1 8.7 3.8 8.5 8.5 0 1 0 20.2 15.3Z"></path></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <h1 class="hero-title">
+          <span data-en="Hi! I’m" data-zh="Hi！我是">Hi! I’m</span>
+          <span class="hero-title-accent" data-en="Jialiang Li’s RSIAgent" data-zh="李嘉梁的 RSIAgent">Jialiang Li’s RSIAgent</span>
+          <span data-en="A Monotonic, Gate-Kept" data-zh="一个单调不回退、">A Monotonic, Gate-Kept</span>
+          <span class="hero-title-accent" data-en="Self-Improvement Loop" data-zh="带晋升门的自我进化回路">Self-Improvement Loop</span>
+        </h1>
+        <p class="hero-subtitle" data-en="Small loops optimize locally; the big loop allocates attention; a gate decides what is kept. Performance never regresses because nothing reaches production weights without passing it." data-zh="小 loop 负责局部优化，大 loop 负责分配注意力，晋升门决定保留什么。性能不会倒退，因为没有任何改动能绕过晋升门进入线上权重。">Small loops optimize locally; the big loop allocates attention; a gate decides what is kept. Performance never regresses because nothing reaches production weights without passing it.</p>
+        <div class="hero-actions">
+          <a class="action primary" href="https://github.com/0x0addc001/RSIAgent" target="_blank" rel="noreferrer">
+            <svg class="github-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .7C5.7.7.7 5.7.7 12c0 5 3.3 9.2 7.8 10.7.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11 11 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.5-1.5 7.8-5.7 7.8-10.7C23.3 5.7 18.3.7 12 .7z"/></svg><span>GitHub</span><span class="github-arrow" aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </div>
+      <div class="hero-portrait" aria-hidden="true">
+        <img class="portrait-image" src="./assets/portrait-light.png" alt="">
+      </div>
+    </section>
+
+    <section class="section" id="design">
+      <div class="section-head">
+        <div>
+          <h2 data-en="Design" data-zh="设计">Design</h2>
+          <p data-en="Small loops optimize locally. The big loop decides where to spend, and a gate decides whether anything is kept. This page describes the contract, not a finished system." data-zh="小 loop 负责局部优化，大 loop 负责预算分配，晋升门负责决定是否保留。这一页描述的是契约，不是已完成的系统。">Small loops optimize locally. The big loop decides where to spend, and a gate decides whether anything is kept. This page describes the contract, not a finished system.</p>
+        </div>
+      </div>
+      <div class="principles">
+        <article>
+          <span>01</span>
+          <h3 data-en="Small loops stay local" data-zh="小 loop 只做局部优化">Small loops stay local</h3>
+          <p data-en="Each stage agent edits one slice of the stack, with its own budget and its own local metric." data-zh="每个阶段 agent 只动自己那一段，有自己的预算和本地指标。">Each stage agent edits one slice of the stack, with its own budget and its own local metric.</p>
+        </article>
+        <article>
+          <span>02</span>
+          <h3 data-en="The big loop allocates attention" data-zh="大 loop 只做全局分配">The big loop allocates attention</h3>
+          <p data-en="The global loop reads bottlenecks, failure slices and cost, then decides where the next round is spent." data-zh="全局只看瓶颈、失败切片与成本，决定下一轮预算给谁。">The global loop reads bottlenecks, failure slices and cost, then decides where the next round is spent.</p>
+        </article>
+        <article>
+          <span>03</span>
+          <h3 data-en="A gate decides promotion" data-zh="晋升门决定是否更新权重">A gate decides promotion</h3>
+          <p data-en="A candidate only replaces the current weights after an independent gate passes; otherwise it rolls back." data-zh="候选只有在独立评测门通过后才替换权重，否则回滚。">A candidate only replaces the current weights after an independent gate passes; otherwise it rolls back.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="loop">
+      <div class="section-head">
+        <div>
+          <h2 data-en="Mechanism" data-zh="机制">Mechanism</h2>
+          <p data-en="Seven local loops, one global loop, one gate. Each round either promotes a checkpoint or retries the process — never half-applies a change." data-zh="七个局部回路、一个全局回路、一个晋升门。每一轮要么晋升一个 checkpoint，要么改流程重试，绝不半应用一个改动。">Seven local loops, one global loop, one gate. Each round either promotes a checkpoint or retries the process — never half-applies a change.</p>
+        </div>
+      </div>
+      <div class="stages">
+        <article class="stage">
+          <div class="stage-index">01 / DATA</div>
+          <h3 data-en="Local loop: data repair" data-zh="局部循环：数据修复">Local loop: data repair</h3>
+          <p data-en="Adjusts mixtures and cleaning rules only; judged by coverage and leakage." data-zh="只改配比与清洗规则，用覆盖率与泄漏率衡量。">Adjusts mixtures and cleaning rules only; judged by coverage and leakage.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">02 / MODEL</div>
+          <h3 data-en="Local loop: architecture probes" data-zh="局部循环：结构实验">Local loop: architecture probes</h3>
+          <p data-en="Small-scale ablations only; judged by scaling slope and cost curve." data-zh="只跑小规模消融，用缩放斜率与成本曲线衡量。">Small-scale ablations only; judged by scaling slope and cost curve.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">03 / TRAIN</div>
+          <h3 data-en="Local loop: post-training" data-zh="局部循环：后训练">Local loop: post-training</h3>
+          <p data-en="Touches data mix and RL settings; judged on the business set and out-of-domain slices." data-zh="只调数据混合与 RL 配置，用业务集与 OOD 切片衡量。">Touches data mix and RL settings; judged on the business set and out-of-domain slices.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">04 / INFER</div>
+          <h3 data-en="Local loop: serving" data-zh="局部循环：推理服务">Local loop: serving</h3>
+          <p data-en="Changes routing, batching and quantization; judged by TTFT and throughput." data-zh="只改路由、批处理与量化，用 TTFT 与吞吐衡量。">Changes routing, batching and quantization; judged by TTFT and throughput.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">05 / HARNESS</div>
+          <h3 data-en="Local loop: harness" data-zh="局部循环：执行框架">Local loop: harness</h3>
+          <p data-en="Changes tool routing and recovery policy; judged by task success." data-zh="只改工具路由与恢复策略，用任务成功率衡量。">Changes tool routing and recovery policy; judged by task success.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">06 / EVAL</div>
+          <h3 data-en="Local loop: evaluation" data-zh="局部循环：评测">Local loop: evaluation</h3>
+          <p data-en="Adds failure slices and adversarial sets; judged by regression detection rate." data-zh="只补失败切片与对抗集，用回归检出率衡量。">Adds failure slices and adversarial sets; judged by regression detection rate.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">07 / OPS</div>
+          <h3 data-en="Local loop: operations" data-zh="局部循环：运维">Local loop: operations</h3>
+          <p data-en="Changes alerts and rollback policy; judged by MTTR and error-budget burn." data-zh="只改告警与回滚策略，用 MTTR 与错误预算衡量。">Changes alerts and rollback policy; judged by MTTR and error-budget burn.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">08 / BIG LOOP</div>
+          <h3 data-en="Global attention" data-zh="全局注意力">Global attention</h3>
+          <p data-en="Folds the seven local results into one cost-benefit table and picks a single focus for the next round." data-zh="把七个局部结果汇总成一张成本-收益表，选出下一轮唯一的焦点。">Folds the seven local results into one cost-benefit table and picks a single focus for the next round.</p>
+        </article>
+        <article class="stage">
+          <div class="stage-index">09 / GATE</div>
+          <h3 data-en="Promote or roll back" data-zh="晋升或回滚">Promote or roll back</h3>
+          <p data-en="Same eval set, same seed: a candidate that misses the gate never touches production weights." data-zh="同一评测集、同一随机种子；不过门就永远不碰线上权重。">Same eval set, same seed: a candidate that misses the gate never touches production weights.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="contract">
+      <div class="section-head">
+        <div>
+          <h2 data-en="Contract" data-zh="契约">Contract</h2>
+          <p data-en="Three rules make the loop monotonic: nothing ships without the gate, nothing runs without a budget, and everything can be rolled back." data-zh="三条规则让回路单调：不过门不上线、没预算不运行、任何改动都可回滚。">Three rules make the loop monotonic: nothing ships without the gate, nothing runs without a budget, and everything can be rolled back.</p>
+        </div>
+      </div>
+      <div class="principles">
+        <article>
+          <span>01</span>
+          <h3 data-en="Monotonicity" data-zh="单调性">Monotonicity</h3>
+          <p data-en="Only a gate-passed candidate updates weights; a failed round retries the process instead." data-zh="只有过门的候选才更新权重；失败的一轮改流程重试。">Only a gate-passed candidate updates weights; a failed round retries the process instead.</p>
+        </article>
+        <article>
+          <span>02</span>
+          <h3 data-en="Budget" data-zh="预算">Budget</h3>
+          <p data-en="Every round has a hard cost ceiling. Hitting it aborts the round instead of shipping a half-trained model." data-zh="每轮有硬性成本上限，触顶即中止，不产出半成品模型。">Every round has a hard cost ceiling. Hitting it aborts the round instead of shipping a half-trained model.</p>
+        </article>
+        <article>
+          <span>03</span>
+          <h3 data-en="Rollback" data-zh="回滚">Rollback</h3>
+          <p data-en="Every promotion keeps the previous checkpoint and a replay suite, so reverting is one command." data-zh="每次晋升都保留上一版 checkpoint 与回放用例，回滚只需一条命令。">Every promotion keeps the previous checkpoint and a replay suite, so reverting is one command.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const languageButton = document.querySelector("[data-language]");
+      const themeButton = document.querySelector("[data-theme-toggle]");
+      const translatable = [...document.querySelectorAll("[data-en][data-zh]")];
+      let language = root.lang === "zh" ? "zh" : "en";
+      const heroLines = [...document.querySelectorAll(".hero-title > span")];
+      const heroSubtitle = document.querySelector(".hero-subtitle");
+      const portraitImage = document.querySelector(".portrait-image");
+      const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+      const streamTimers = [];
+      let streamToken = 0;
+
+      function clearStreamTimers() {
+        streamToken += 1;
+        streamTimers.splice(0).forEach(clearTimeout);
+      }
+
+      function wait(ms, token) {
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(token === streamToken), ms);
+          streamTimers.push(timer);
+        });
+      }
+
+      function renderBrokenText(element, text) {
+        const marker = element.dataset.breakBefore;
+        const breakIndex = marker ? text.indexOf(marker) : -1;
+        element.replaceChildren();
+        if (breakIndex <= 0) {
+          element.textContent = text;
+          return;
+        }
+        element.append(document.createTextNode(text.slice(0, breakIndex)));
+        element.append(document.createElement("br"));
+        element.append(document.createTextNode(text.slice(breakIndex)));
+      }
+
+      async function streamText(element, text, token, breakBefore = "") {
+        element.style.visibility = "visible";
+        element.classList.add("is-streaming");
+        element.replaceChildren();
+        let textNode = document.createTextNode("");
+        element.append(textNode);
+        let breakInserted = false;
+        for (const character of Array.from(text)) {
+          if (token !== streamToken) return false;
+          if (!breakInserted && breakBefore && character === breakBefore) {
+            element.append(document.createElement("br"));
+            textNode = document.createTextNode("");
+            element.append(textNode);
+            breakInserted = true;
+          }
+          textNode.appendData(character);
+          await wait(/[，。！？；：,.!?;:]/.test(character) ? 62 : 18, token);
+        }
+        element.classList.remove("is-streaming");
+        return token === streamToken;
+      }
+
+      async function streamHero() {
+        clearStreamTimers();
+        const token = streamToken;
+        const lineTexts = heroLines.map((line) => line.textContent.trim());
+        const breakMarkers = heroLines.map((line) => line.dataset.breakBefore || "");
+        const subtitleText = heroSubtitle.textContent.trim();
+        if (reduceMotion.matches) {
+          heroLines.forEach((line, index) => renderBrokenText(line, lineTexts[index]));
+          return;
+        }
+        heroLines.forEach((line) => {
+          line.textContent = "";
+          line.style.visibility = "hidden";
+        });
+        heroSubtitle.textContent = "";
+        heroSubtitle.style.visibility = "hidden";
+        for (const [index, line] of heroLines.entries()) {
+          if (!(await streamText(line, lineTexts[index], token, breakMarkers[index]))) return;
+          await wait(110, token);
+        }
+        await streamText(heroSubtitle, subtitleText, token);
+      }
+
+      function syncPortrait() {
+        portraitImage.src = root.dataset.theme === "dark" ? "./assets/portrait-dark.png" : "./assets/portrait-light.png";
+      }
+
+      function applyLanguage() {
+        root.lang = language;
+        document.documentElement.dataset.language = language;
+        translatable.forEach((node) => { node.textContent = node.dataset[language]; });
+        languageButton.querySelector('[data-language-current="en"]').classList.toggle("is-current", language === "en");
+        languageButton.querySelector('[data-language-current="zh"]').classList.toggle("is-current", language === "zh");
+        try { localStorage.setItem("RSIAgent-language", language); } catch {}
+      }
+      languageButton.addEventListener("click", () => { language = language === "en" ? "zh" : "en"; applyLanguage(); });
+      themeButton.addEventListener("click", () => {
+        const next = root.dataset.theme === "dark" ? "light" : "dark";
+        root.dataset.theme = next;
+        syncPortrait();
+        themeButton.setAttribute("aria-pressed", String(next === "dark"));
+        try { localStorage.setItem("RSIAgent-theme", next); } catch {}
+      });
+      applyLanguage();
+      streamHero();
+      syncPortrait();
+      themeButton.setAttribute("aria-pressed", String(root.dataset.theme === "dark"));
+
+      const topbar = document.querySelector(".topbar");
+      const navLinks = [...document.querySelectorAll(".nav a")];
+      const sections = navLinks.map((link) => document.querySelector(link.getAttribute("href")));
+      const updateChrome = () => {
+        topbar.classList.toggle("is-scrolled", window.scrollY > 24);
+        const marker = 120;
+        let active = 0;
+        sections.forEach((section, index) => {
+          if (section && section.getBoundingClientRect().top <= marker) active = index;
+        });
+        navLinks.forEach((link, index) => link.classList.toggle("is-active", index === active));
+      };
+      window.addEventListener("scroll", updateChrome, { passive: true });
+      window.addEventListener("resize", updateChrome);
+      updateChrome();
+    })();
+  </script>
+</body>
+</html>
