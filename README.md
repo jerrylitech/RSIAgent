@@ -33,4 +33,4 @@ promotion gate decides what is allowed to reach production weights.
 This repository currently holds the design and its public project page. The loop is described as
 a contract, not as measured results.
 
-Project page: <https://0x0addc001.github.io/RSIAgent/>
+Project page: <https://jerrylitech.github.io/RSIAgent/>
